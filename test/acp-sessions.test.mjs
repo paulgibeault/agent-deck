@@ -61,7 +61,9 @@ test('acp-events: opencode retries become one api_error per turn, updated in pla
   assert.ok(b.retryInMs > 0 && b.retryInMs <= 5000);
   m.turnEnd({ stopReason: 'cancelled' });
   assert.notEqual(retry(1)[0].id, a.id, 'the next turn gets its own');
-  assert.equal(m.update({ sessionUpdate: 'session_info_update', title: 'x' }).events[0].kind, 'raw', 'other session info stays raw');
+  assert.deepEqual(m.update({ sessionUpdate: 'session_info_update', title: ' Fix the build ' }), { events: [], meta: { title: 'Fix the build' } }, 'an agent title is meta');
+  assert.deepEqual(m.update({ sessionUpdate: 'session_info_update', title: 'New session - 2026-12-12T23:00:00.000Z' }), { events: [], meta: undefined }, "opencode's placeholder says nothing");
+  assert.equal(m.update({ sessionUpdate: 'session_info_update', updatedAt: 'x' }).events[0].kind, 'raw', 'other session info stays raw');
 });
 
 test('acp-events: chunks merge by messageId, tool calls finish in place, usage and config become meta', () => {
@@ -126,6 +128,31 @@ test('SessionState.push: appends, replaces by id, and keeps turns, text, files, 
   assert.equal(st.pushMeta({ model: 'household/qwen', context: { used: 1, size: 2 } }), true);
   assert.equal(st.pushMeta({ model: 'household/qwen' }), false, 'no change, no update');
   assert.equal(st.publicMeta().context.size, 2);
+});
+
+test('acp-events: an Antigravity shell call (CommandLine) is a command like opencode\'s', () => {
+  const m = new AcpEvents();
+  const ev = m.update({ sessionUpdate: 'tool_call', toolCallId: 'c1', name: 'run_command', kind: 'execute', title: 'wc -l notes.txt', status: 'completed',
+    rawInput: { CommandLine: 'wc -l notes.txt', WaitMsBeforeAsync: 5000 }, content: [{ type: 'content', content: { type: 'text', text: '2 notes.txt' } }] }).events[0];
+  assert.equal(ev.tool.command, 'wc -l notes.txt');
+  assert.equal(ev.tool.summary, 'wc -l notes.txt');
+});
+
+test('ACP session: the agent\'s title replaces one taken from the first prompt, never one given at launch', async (t) => {
+  const { agents, index } = deck(t);
+  const a = await agents.launch({ cwd, prompt: 'please name it' });
+  await until(agents, () => a.id, s => s.status === 'idle');
+  assert.equal(agents.agents.get(a.id).name, 'Named By Agent');
+  assert.equal(index.summary(a.id).title, 'Named By Agent');
+
+  const b = await agents.launch({ cwd, prompt: 'name it too', name: 'My own name' });
+  await until(agents, () => b.id, s => s.status === 'idle');
+  assert.equal(agents.agents.get(b.id).name, 'My own name');
+  assert.equal(index.summary(b.id).title, 'My own name');
+
+  const c = await agents.launch({ cwd, prompt: 'a placeholder please' });
+  await until(agents, () => c.id, s => s.status === 'idle');
+  assert.equal(index.summary(c.id).title, 'a placeholder please', "opencode's placeholder does not rename it");
 });
 
 test('ACP session: launch, streamed events in the index, a permission answered in the deck, interrupt', async (t) => {

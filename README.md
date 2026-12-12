@@ -113,9 +113,24 @@ one entry:
 }
 ```
 
-opencode sessions have no transcript file: their events stream from the
-agent while the deck runs. Stopping one closes it in opencode, and sending
-to it again resumes it with its context. Past opencode sessions are not
+**Google models** (a Google AI Pro or Ultra subscription) come through the
+Antigravity CLI. Install it (`curl -fsSL https://antigravity.google/cli/install.sh | bash`),
+run `agy login`, then add:
+
+```json
+"antigravity": { "type": "acp", "bin": "/Users/you/.local/bin/agy", "args": ["acp"],
+                 "label": "Antigravity · AI Pro", "resume": "agy --conversation {id}" }
+```
+
+Use the full path to `agy` if the deck does not have `~/.local/bin` on its
+PATH. If `agy models` says the account is not eligible, follow the link it
+prints once in a browser. The Gemini CLI no longer serves personal Google
+accounts, only API keys and Google Cloud projects. `agy usage` shows the
+five-hour and weekly limits.
+
+ACP sessions have no transcript file: their events stream from the
+agent while the deck runs. Stopping one closes it in its agent, and sending
+to it again resumes it with its context. Past ACP sessions are not
 listed yet after a deck restart.
 
 ### Backends
@@ -123,7 +138,7 @@ listed yet after a deck restart.
 Every session shows where its model runs: a glyph on its row in the session
 list, and a chip next to its title (Local, Claude Code, Google, OpenAI). A
 harness's backend follows from its agent (claude → Claude Code, opencode →
-Local, gemini → Google, codex → OpenAI); set `"backend"` (and optionally
+Local, agy or gemini → Google, codex → OpenAI); set `"backend"` (and optionally
 `"backendLabel"`) in its `harnesses.json` entry to say otherwise.
 
 Click the chip to **move the session** to another backend. Agents keep their

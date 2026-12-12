@@ -93,6 +93,9 @@ async function prompt({ sessionId, prompt: blocks }) {
     let stopReason = 'end_turn';
     let reply = `Fake reply to: ${text}`;
 
+    // Antigravity names a session after its first prompt; opencode sends a placeholder.
+    if (/name it/.test(text)) update(sessionId, { sessionUpdate: 'session_info_update', title: 'Named By Agent' });
+    if (/placeholder/.test(text)) update(sessionId, { sessionUpdate: 'session_info_update', title: 'New session - 2026-12-12T23:00:00.000Z' });
     if (/deaf/.test(text)) {
       for (let i = 1; i <= 40 && sessions.has(sessionId); i++) { update(sessionId, { sessionUpdate: 'agent_message_chunk', messageId: msgId, content: { type: 'text', text: `${i}\n` } }); await sleep(50); }
       reply = '';
