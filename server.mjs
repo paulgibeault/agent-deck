@@ -16,6 +16,7 @@ import * as filetree from './lib/filetree.mjs';
 import { TurnSnapshots } from './lib/turnsnap.mjs';
 import { Narrator } from './lib/narrator.mjs';
 import { UsageTracker, readUsageReport, parseUsageReport } from './lib/usage.mjs';
+import { readAgyUsage, parseAgyUsage } from './lib/agyusage.mjs';
 import { Attention } from './lib/attention.mjs';
 import { BriefService } from './lib/briefs.mjs';
 import { ask } from './lib/ask.mjs';
@@ -206,7 +207,7 @@ agents.on('stream', ({ id, cwd, title, events, meta }) => index.pushStream(id, {
 agents.storedStreams().then((list) => {
   for (const x of list) if (x.cwd) index.addStream(x.id, { cwd: x.cwd, title: x.title, at: Date.parse(x.updatedAt) || null });
 }).catch(() => {});
-const usageView = () => ({ limits: usage.snapshot(), error: usageError, narrator: { enabled: NARRATOR, ...narrator.status() } });
+const usageView = () => ({ limits: usage.snapshot(), error: usageError, google: googleQuota, narrator: { enabled: NARRATOR, ...narrator.status() } });
 usage.on('usage', () => broadcast('usage', usageView()));
 // `claude -p /usage` reads the plan quota without a model call, so it is free
 // to ask: on start, every few minutes while someone is watching, and on demand.
@@ -230,6 +231,29 @@ setInterval(() => {
   const snap = usage.snapshot();
   if (clients.size && (!snap?.reportAt || Date.now() - snap.reportAt > QUOTA_STALE_MS)) probeQuota();
 }, 30_000).unref();
+// Google AI Pro's limits, from `agy usage` (no model call): read once at start,
+// after each Antigravity turn (at most once a minute) and on demand. No timer.
+const AGY_HARNESSES = Object.entries(agents.drivers).filter(([, d]) => d.type === 'acp' && path.basename(String(d.bin)) === 'agy');
+const GOOGLE_MIN_MS = 60_000;
+let googleQuota = null, googleProbing = null;
+function probeGoogle({ force = false } = {}) {
+  if (!AGY_HARNESSES.length) return Promise.resolve();
+  if (googleProbing) return googleProbing;
+  if (!force && googleQuota && Date.now() - googleQuota.at < GOOGLE_MIN_MS) return Promise.resolve();
+  googleProbing = readAgyUsage(AGY_HARNESSES[0][1].bin)
+    .then((text) => {
+      const r = parseAgyUsage(text);
+      if (!r) throw new Error(`could not read agy usage: ${text.trim().slice(0, 200) || 'empty reply'}`);
+      googleQuota = { ...r, at: Date.now(), error: null };
+    })
+    .catch((e) => { googleQuota = { groups: googleQuota?.groups || [], at: googleQuota?.at || null, error: { message: e.message, at: Date.now() } }; })
+    .finally(() => { googleProbing = null; broadcast('usage', usageView()); });
+  return googleProbing;
+}
+probeGoogle();
+agents.on('turn-end', ({ harness }) => { if (AGY_HARNESSES.some(([n]) => n === harness)) probeGoogle(); });
+// An agent that reports new models or levels: the pickers redraw from /api/config.
+for (const d of Object.values(agents.drivers)) d.on?.('choices', () => broadcast('harnesses', agents.harnessList()));
 shell.on('output', (d) => broadcast('shell.output', d));
 shell.on('exit', (d) => broadcast('shell.exit', d));
 setInterval(() => { for (const res of clients) res.write(': ping\n\n'); }, 15_000).unref();
@@ -334,10 +358,19 @@ async function route(req, res, url) {
   if (p === '/api/sessions' && req.method === 'GET') return send(res, 200, snapshot());
   if (p === '/api/attention' && req.method === 'GET') return send(res, 200, attention.view());
   if (p === '/api/config' && req.method === 'GET') return send(res, 200, { cliModel: cliModel(), harnesses: agents.harnessList() });
+  // The models and levels an agent offers; asks it (no prompt, no model call) when none are known yet.
+  const hm = /^\/api\/harnesses\/([^/]+)\/choices$/.exec(p);
+  if (hm && req.method === 'POST') {
+    const d = agents.drivers[decodeURIComponent(hm[1])];
+    if (!d) return send(res, 404, { error: 'unknown harness' });
+    if (typeof d.probeChoices !== 'function') return send(res, 200, { choices: null });
+    try { return send(res, 200, { choices: await d.probeChoices() }); }
+    catch (e) { return send(res, 502, { error: e.message }); }
+  }
   if (p === '/api/usage' && req.method === 'GET') return send(res, 200, usageView());
   if (p === '/api/usage/today' && req.method === 'GET') return send(res, 200, usageToday());
   if (p === '/api/usage/refresh' && req.method === 'POST') {
-    await probeQuota();
+    await Promise.all([probeQuota(), probeGoogle({ force: true })]);
     return send(res, 200, usageView());
   }
   if (p === '/api/briefs' && req.method === 'GET') return send(res, 200, { briefs: briefs.all(), narrator: { enabled: NARRATOR, ...narrator.status() } });
@@ -400,8 +433,8 @@ async function route(req, res, url) {
     } catch (e) { return send(res, e.code === 413 ? 413 : 400, { error: e.message }); }
     let st;
     try {
-      const { cwd, prompt, attachments, model, permissionMode, name, harness } = body;
-      st = await agents.launch({ cwd, prompt, attachments, model: model || undefined, permissionMode: permissionMode || 'default', name: name || undefined, harness: harness || undefined });
+      const { cwd, prompt, attachments, model, effort, permissionMode, name, harness } = body;
+      st = await agents.launch({ cwd, prompt, attachments, model: model || undefined, effort: effort || undefined, permissionMode: permissionMode || 'default', name: name || undefined, harness: harness || undefined });
     } catch (e) {
       await failedLaunch(body, e);
       unmakeFolder(made);
@@ -428,7 +461,7 @@ async function route(req, res, url) {
       try {
         switch (m[2]) {
           // Send now would cut the session's own turn short; for a subagent it queues like send.
-          case 'send': case 'send-now': return send(res, 200, { item: await agents.send(id, body.text, body.attachments, { model: body.model, to }) });
+          case 'send': case 'send-now': return send(res, 200, { item: await agents.send(id, body.text, body.attachments, { model: body.model, effort: body.effort, to }) });
           case 'interrupt': case 'stop': return send(res, 200, { stopped: await agents.stopTask(id, to.id) });
           case 'queue': await agents.queueOp(id, body); break;
           case 'permission': agents.answer(id, body.requestId, body.decision, body.message); break;
@@ -438,8 +471,8 @@ async function route(req, res, url) {
     }
     try {
       switch (m[2]) {
-        case 'send': return send(res, 200, { item: await agents.send(id, body.text, body.attachments, { model: body.model }) });
-        case 'send-now': return send(res, 200, { item: await agents.sendNow(id, body.text, body.attachments, { model: body.model }) });
+        case 'send': return send(res, 200, { item: await agents.send(id, body.text, body.attachments, { model: body.model, effort: body.effort }) });
+        case 'send-now': return send(res, 200, { item: await agents.sendNow(id, body.text, body.attachments, { model: body.model, effort: body.effort }) });
         case 'queue': await agents.queueOp(id, body); break;
         case 'interrupt': return send(res, 200, { interrupted: agents.interrupt(id) });
         case 'permission': agents.answer(id, body.requestId, body.decision, body.message); break;
@@ -457,7 +490,7 @@ async function route(req, res, url) {
     // The pilot may have edited the handoff in the move dialog.
     const prompt = typeof body.prompt === 'string' && body.prompt.trim() ? body.prompt : mv.prompt;
     try {
-      const st = await agents.migrate(id, { harness: body.harness, prompt, cwd: mv.summary.cwd, name: mv.summary.title, resume: mv.resume });
+      const st = await agents.migrate(id, { harness: body.harness, prompt, cwd: mv.summary.cwd, name: mv.summary.title, resume: mv.resume, model: body.model, effort: body.effort });
       scheduleSnapshot();
       return send(res, 200, st);
     } catch (e) { return send(res, e.code === 409 ? 409 : 400, { error: e.message }); }

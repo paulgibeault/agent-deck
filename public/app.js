@@ -169,6 +169,7 @@ function connect() {
   es.addEventListener('sessions.snapshot', (e) => applySnapshot(JSON.parse(e.data)));
   es.addEventListener('attention.snapshot', (e) => { state.attention = JSON.parse(e.data); });
   es.addEventListener('attention', (e) => { const a = JSON.parse(e.data); state.attention.log = [...state.attention.log, a].slice(-100); narrate(a); });
+  es.addEventListener('harnesses', (e) => setHarnesses(JSON.parse(e.data)));
   es.addEventListener('usage', (e) => { state.usage = JSON.parse(e.data); state.usage._at = Date.now(); if (state.usage.narrator) state.narrator = { ...state.narrator, ...state.usage.narrator }; renderQuota(); });
   es.addEventListener('briefs.snapshot', (e) => { const all = JSON.parse(e.data); for (const [id, b] of Object.entries(all)) state.briefs.set(id, b); refreshBriefViews(); });
   es.addEventListener('brief.update', (e) => { const b = JSON.parse(e.data); if (b.narrator) state.narrator = { ...state.narrator, ...b.narrator }; narrateBrief(b); state.briefs.set(b.id, b); refreshBriefViews(b.id); });
@@ -252,6 +253,7 @@ function renderMainMenu() {
       if (lim.status === 'rejected' || tone === 'warn') items.push(h('p', { class: `mm-note ${tone}` }, lim.status === 'rejected' ? 'Limited: new turns are refused until a window resets.' : 'Filling up.'));
     }
   }
+  items.push(...googleRows({ menu: true }));
   items.push(...menuItems());
   $('main-menu').replaceChildren(...items);
 }
@@ -844,13 +846,34 @@ function quotaTone(lim) {
   if (lim.status === 'allowed_warning' || max >= 0.75 || lim.windows.some(w => w.pace?.hitsBeforeReset)) return 'warn';
   return 'ok';
 }
+// Google AI Pro's windows (`agy usage`, lib/agyusage.mjs), shaped like plan windows: one per model group and period.
+const GOOGLE_GROUP = (n) => n.replace(/\s+models$/i, '');
+function googleWindows() {
+  const g = state.usage?.google;
+  return (g?.groups || []).flatMap(x => x.windows.map(w => ({ ...w, key: undefined, label: `${GOOGLE_GROUP(x.name)} · ${w.key === 'five_hour' ? '5-hour' : w.key === 'seven_day' ? 'weekly' : w.label}` })));
+}
+const googleTone = () => { const ws = googleWindows(); return ws.length ? quotaTone({ windows: ws }) : 'none'; };
 function renderQuota() {
   const lim = state.usage?.limits;
   const btn = $('quota');
   // Plan usage is Claude's: shown while the deck can launch Claude Code, or `claude /usage` reads a plan on this machine.
-  // The numbers live in the main menu; the ring shows only when a window is filling up.
+  // The numbers live in the main menu; the ring shows only when a window is filling up (Google's too).
   const tone = quotaTone(lim);
-  btn.hidden = (!harnesses.some(x => x.name === 'claude' || x.type === 'claude') && !lim) || !['warn', 'crit'].includes(tone);
+  const gTone = googleTone();
+  const filling = (t) => ['warn', 'crit'].includes(t);
+  if (!filling(tone) && filling(gTone)) {
+    // Only Google's are filling: the ring is theirs.
+    const top = googleWindows().reduce((a, w) => (w.utilization > a.utilization ? w : a));
+    btn.hidden = false;
+    btn.className = `quota ${gTone}`;
+    btn.querySelector('.qa').setAttribute('stroke-dasharray', `${Math.min(100, Math.round(top.utilization * 100))} 100`);
+    btn.querySelector('.qpct').textContent = `${top.label} ${pct(top.utilization)}`;
+    btn.setAttribute('aria-label', `Google usage: ${top.label} ${pct(top.utilization)}`);
+    if (card.id === 'quota') showUsageCard(true);
+    if ($('main-menu').matches(':popover-open')) renderMainMenu();
+    return;
+  }
+  btn.hidden = (!harnesses.some(x => x.name === 'claude' || x.type === 'claude') && !lim) || !filling(tone);
   // The ring tracks the fullest window; the number is that window's use.
   const top = lim?.windows.length ? lim.windows.reduce((a, w) => (w.utilization > a.utilization ? w : a)) : null;
   btn.className = `quota ${tone}`;
@@ -912,6 +935,7 @@ function usageCardBody() {
     rows.push(h('div', { class: 'uq-sec', title: c.note || '' }, h('b', {}, 'What’s driving usage'), h('span', {}, 'this machine')));
     for (const sec of c.sections) rows.push(h('div', { class: 'uq-why' }, h('b', {}, sec.title), h('ul', {}, ...sec.items.map(x => h('li', {}, x)))));
   }
+  rows.push(...googleRows());
   // What the deck itself spends on briefs, Ask and quota checks.
   const by = n.byPurpose || {};
   const kinds = Object.entries(by).sort((a, b) => b[1].costUsd - a[1].costUsd);
@@ -953,6 +977,20 @@ $('quota').addEventListener('mouseenter', () => { clearTimeout(card.timer); card
 $('quota').addEventListener('mouseleave', () => hideCard());
 $('quota').addEventListener('focus', () => showUsageCard());
 $('quota').addEventListener('blur', () => hideCard());
+/** Google AI Pro's limits for the usage card and the main menu: nothing unless the deck runs Antigravity. */
+function googleRows({ menu = false } = {}) {
+  const g = state.usage?.google;
+  if (!g) return [];
+  const ws = googleWindows();
+  // The Claude section's Check now reads both; without it, this one has its own.
+  const check = harnesses.some(x => x.type === 'claude') || state.usage?.limits ? null : h('button', { type: 'button', class: 'linkish', onclick: () => checkQuota() }, 'Check now');
+  const head = menu ? menuSec('Google limits', check)
+    : h('div', { class: 'uq-sec' }, h('b', {}, 'Google limits'), h('span', {}, g.at ? `agy usage · ${ago(Date.now() - g.at)} ago` : 'agy usage'));
+  const out = [head];
+  if (g.error) out.push(h(menu ? 'p' : 'div', { class: menu ? 'mm-note' : 'uq-err' }, g.error.message));
+  out.push(...ws.map(w => windowRow(w, { pace: false })));
+  return out;
+}
 async function checkQuota() {
   $('quota').classList.add('checking');
   try { const r = await api.post('/api/usage/refresh'); state.usage = { ...r, _at: Date.now() }; renderQuota(); }
@@ -1038,7 +1076,7 @@ function cardFacts(s) {
     ['Folder', tilde(s.cwd), 'mono'],
     ['Branch', s.gitBranch || s.worktreeBranch, 'mono'],
     s.pr ? ['Pull request', `#${s.pr.number}${s.pr.title ? ` · ${oneLine(s.pr.title, 60)}` : ''}`] : null,
-    ['Model', (g.model || s.model) ? [(g.model || s.model).replace('claude-', ''), g.effort].filter(Boolean).join(' · ') : null],
+    ['Model', (g.model || s.model) ? modelText(sessionHarness(s).name, g.model || s.model, g.effort) : null],
     isAgent ? null : ['Control', d?.alive ? `launched by the deck · ${PERM_LABEL[d.permissionMode] || d.permissionMode}` : s.alive ? 'observe only (outside the deck)' : 'not running'],
     s.alive && s.pid ? ['Process', h('span', {}, pidLinkEl(s.pid, openProcs), s.startedAt ? ` · started ${ago(Date.now() - s.startedAt)} ago` : '')] : null,
     ['Last active', when(s.mtime)],
@@ -1436,7 +1474,7 @@ function openBackendMenu(anchor) {
   const s = state.byId.get(state.selected); if (!s || s.kind === 'agent') return;
   const hn = sessionHarness(s); const be = backendOfHarness(hn);
   const d = deckOf(s.id); const b = state.cache.get(s.id)?.brief;
-  const model = (b?.model || s.model || '').replace('claude-', '');
+  const model = modelText(hn.name, b?.model || s.model, b?.effort);
   const midTurn = d?.alive && d.status === 'busy';
   const items = [h('div', { class: 'mm-h' }, backendGlyph(hn, 16),
     h('div', {}, h('b', {}, `Runs on ${be.label}`), h('div', { class: 'muted' }, [be.label !== hn.label ? hn.label : null, model || null].filter(Boolean).join(' · ') || ' ')))];
@@ -1474,7 +1512,9 @@ function openMigrate(s, to) {
   const be = backendOfHarness(to);
   Object.assign(migrating, { s, to, edited: false, resume: null });
   $('mg-t').textContent = `Move to ${be.label}?`;
-  $('mg-b').textContent = `Starts ${to.label} in ${tilde(s.cwd)} with this session’s history as its first prompt: what was asked, the conversation, the files it touched, what isn’t committed yet and the last test run. ${migrateTail(s)}`;
+  const pick = pickOf(to);
+  const on = modelText(to.name, pick.model || to.choices?.model, pick.effort || (!pick.model ? to.choices?.effort : null));
+  $('mg-b').textContent = `Starts ${to.label}${on ? ` (${on})` : ''} in ${tilde(s.cwd)} with this session’s history as its first prompt: what was asked, the conversation, the files it touched, what isn’t committed yet and the last test run. ${migrateTail(s)}`;
   $('mg-note').value = ''; $('mg-err').hidden = true;
   $('mg-prompt').value = ''; $('mg-size').textContent = 'Building…'; $('mg-preview').open = false; $('mg-reset').hidden = true;
   loadHandoff();
@@ -1493,7 +1533,9 @@ $('mg-form').addEventListener('submit', async (e) => {
   const { s, to } = migrating; if (!s || !to) return;
   $('mg-go').disabled = true; $('mg-go').textContent = 'Moving…'; $('mg-err').hidden = true;
   try {
-    const st = await api.post(`/api/sessions/${sid(s.id)}/migrate`, { harness: to.name, note: $('mg-note').value, prompt: migrating.edited ? $('mg-prompt').value : undefined });
+    const pick = pickOf(to);
+    const st = await api.post(`/api/sessions/${sid(s.id)}/migrate`, { harness: to.name, note: $('mg-note').value, prompt: migrating.edited ? $('mg-prompt').value : undefined,
+      model: pick.model || undefined, effort: pick.effort || undefined });
     state.deck.set(st.id, st);
     $('migrate').close();
     toast(`Moved to ${backendOfHarness(to).label}`);
@@ -1528,7 +1570,7 @@ function detailsCardBody(s, b) {
   row('Folder', s.cwd ? tilde(s.cwd) : null, 'mono');
   row('Process', s.alive && s.pid ? h('span', {}, pidLinkEl(s.pid, openProcs), s.startedAt ? ` · up ${ago(Date.now() - s.startedAt)}` : '') : null);
   row('Branch', [b?.branch || s.gitBranch, b?.pr ? `PR #${b.pr.number}` : null].filter(Boolean).join(' · '));
-  row('Model', [b?.model?.replace('claude-', ''), b?.effort, b?.mode].filter(Boolean).join(' · '));
+  row('Model', [modelText(sessionHarness(s).name, b?.model, b?.effort), b?.mode].filter(Boolean).join(' · '));
   row('Context', contextText(b?.context));
   const t = b?.turnUsage;
   if (t?.messages) row('This turn', `${fmtTokens(t.input + t.cacheRead + t.cacheCreate)} in (${fmtTokens(t.cacheRead)} cached) · ${fmtTokens(t.output)} out${b.turnMs != null ? ` · ${fmtMs(b.turnMs)}` : ''}`);
@@ -2321,7 +2363,7 @@ async function sendPrompt(now = false) {
   if (!text.trim() && !attachments.length && !(now && driveOf(id)?.queue?.length)) { $('compose').focus(); return; }
   $('send').disabled = true; $('send-now').disabled = true;
   try {
-    await api.post(`/api/sessions/${sid(id)}/${now ? 'send-now' : 'send'}`, { text, attachments: attachments.length ? attachments : undefined, model: prefs.launchModel || undefined });
+    await api.post(`/api/sessions/${sid(id)}/${now ? 'send-now' : 'send'}`, { text, attachments: attachments.length ? attachments : undefined, ...wakePick(id) });
     $('compose').value = ''; composeFiles.clear(); setLive(true, true);
     narration.hold(false);
   }
@@ -2334,7 +2376,7 @@ $('stop').onclick = interruptSession;
 $('compose').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); sendPrompt(e.shiftKey); } });
 
 async function queueOp(op, itemId, text) {
-  try { await api.post(`/api/sessions/${sid(state.selected)}/queue`, { op, itemId, text, model: prefs.launchModel || undefined }); return true; }
+  try { await api.post(`/api/sessions/${sid(state.selected)}/queue`, { op, itemId, text, ...wakePick(state.selected) }); return true; }
   catch (e) { if (op !== 'editing') toast(`Queue: ${e.message}`); return false; }
 }
 
@@ -2398,40 +2440,125 @@ async function stopSession() {
 // The launch dialog: a new session under the deck.
 // The model new sessions start with: picked in the title bar, preselected in
 // the launch dialog (where a different pick applies to that launch only).
+// Claude Code's models are these; an ACP agent's are what it reports
+// (harness.choices, lib/harness/acp.mjs), with a thinking level per model.
 const MODELS = [['', 'Default'], ['opus', 'Opus'], ['opus[1m]', 'Opus 1M'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku']];
 let cliModel = null;
-function modelOptions(sel) {
-  const opts = MODELS.map(([v, l]) => h('option', { value: v }, v ? l : cliModel ? `${l} · ${cliModel}` : `${l} model`));
+const claudeHarness = (hn) => hn.type === 'claude' || hn.name === 'claude';
+/** The pilot's pick for new sessions on a harness: { model, effort } ('' for the agent's default). */
+function pickOf(name) {
+  const hn = typeof name === 'object' && name ? name : harnessOf(name);
+  if (claudeHarness(hn)) return { model: prefs.launchModel || '', effort: '' };
+  const p = prefs.launchPicks?.[hn.name] || {};
+  return { model: p.model || '', effort: p.effort || '' };
+}
+/** What a session that is not running wakes with: the pick for new sessions on its own harness. */
+function wakePick(id) {
+  const p = pickOf(sessionHarness(state.byId.get(id)));
+  return { model: p.model || undefined, effort: p.effort || undefined };
+}
+function setPick(name, patch) {
+  const hn = harnessOf(name);
+  if (claudeHarness(hn)) { if ('model' in patch) prefs.launchModel = patch.model; }
+  else {
+    const p = { ...pickOf(hn.name), ...patch };
+    // A level the new model does not have goes back to its default.
+    if ('model' in patch && p.effort && !levelsOf(hn, p.model).some(l => l.value === p.effort)) p.effort = '';
+    (prefs.launchPicks ||= {})[hn.name] = p;
+  }
+  savePrefs();
+}
+/** A model's thinking levels, as the agent reported them ([] where it has none or nobody has said). */
+function levelsOf(hn, model) {
+  const c = hn.choices;
+  return c?.efforts?.[model || c.model] || [];
+}
+/** How the UI names a harness's model and level: the names the agent gave them, else the raw values. */
+function modelText(harness, model, effort) {
+  const c = harnessOf(harness)?.choices;
+  const m = c?.models.find(x => x.value === model)?.name || (model ? String(model).replace('claude-', '') : null);
+  const levels = c ? Object.values(c.efforts || {}).flat() : [];
+  const e = effort ? levels.find(x => x.value === effort)?.name || effort : null;
+  return [m, e].filter(Boolean).join(' · ');
+}
+function modelOptions(sel, hn, pick) {
+  const c = claudeHarness(hn) ? null : hn.choices;
+  const list = c ? [['', 'Default'], ...c.models.map(m => [m.value, m.name])] : MODELS;
+  const def = c ? c.models.find(m => m.value === c.model)?.name || c.model : cliModel;
+  const opts = list.map(([v, l]) => h('option', { value: v }, v ? l : def ? `${l} · ${def}` : `${l} model`));
   // A saved pick no longer in the list still shows.
-  if (prefs.launchModel && !MODELS.some(([v]) => v === prefs.launchModel)) opts.push(h('option', { value: prefs.launchModel }, prefs.launchModel));
+  if (pick.model && !list.some(([v]) => v === pick.model)) opts.push(h('option', { value: pick.model }, pick.model));
   sel.replaceChildren(...opts);
+  sel.value = pick.model;
+}
+/** The level picker: shown only for a model the agent gave levels for. */
+function effortOptions(sel, hn, pick) {
+  const levels = claudeHarness(hn) ? [] : levelsOf(hn, pick.model);
+  sel.hidden = !levels.length;
+  const c = hn.choices;
+  const def = !pick.model || pick.model === c?.model ? levels.find(l => l.value === c?.effort)?.name : null;
+  sel.replaceChildren(h('option', { value: '' }, def ? `Default · ${def}` : 'Default'), ...levels.map(l => h('option', { value: l.value }, l.name)));
+  sel.value = levels.some(l => l.value === pick.effort) ? pick.effort : '';
+  return !sel.hidden;
+}
+/** An ACP agent that has not reported its models yet is asked, once per page, when a picker needs them (no model call). */
+const asked = new Set();
+function wantChoices(hn) {
+  if (claudeHarness(hn) || hn.type !== 'acp' || hn.choices || asked.has(hn.name)) return;
+  asked.add(hn.name);
+  api.post(`/api/harnesses/${encodeURIComponent(hn.name)}/choices`, {})
+    .then((r) => { if (r.choices) { hn.choices = r.choices; hn.models = true; renderModelPicker(); if ($('new-session').open) renderLaunchHarness($('ns-harness').value, $('ns-perm').value); } })
+    .catch(() => {});
 }
 function renderModelPicker() {
+  const hn = harnessOf(prefs.launchHarness);
   const sel = $('tb-model');
-  // The picker lists Claude's models: hidden while new sessions start on a harness that doesn't take one.
-  sel.closest('.tb-model').hidden = !harnessOf(prefs.launchHarness).models;
-  modelOptions(sel);
-  sel.value = prefs.launchModel || '';
-  sel.title = `New sessions start on ${sel.selectedOptions[0]?.textContent.replace(/^Default · /, '') || 'the CLI default'}`;
+  // Hidden while new sessions start on a harness that has no models to pick.
+  sel.closest('.tb-model').hidden = !hn.models;
+  wantChoices(hn);
+  const pick = pickOf(hn.name);
+  modelOptions(sel, hn, pick);
+  effortOptions($('tb-effort'), hn, pick);
+  const what = sel.selectedOptions[0]?.textContent.replace(/^Default · /, '') || 'the default model';
+  const lvl = $('tb-effort').hidden ? '' : $('tb-effort').selectedOptions[0]?.textContent.replace(/^Default · /, '') || '';
+  sel.title = `New sessions start on ${what}${lvl && lvl !== 'Default' ? ` · thinking ${lvl}` : ''}`;
+  $('tb-effort').title = 'Thinking level for new sessions';
 }
-$('tb-model').addEventListener('change', (e) => { prefs.launchModel = e.target.value; savePrefs(); renderModelPicker(); });
+$('tb-model').addEventListener('change', (e) => { setPick(prefs.launchHarness, { model: e.target.value }); renderModelPicker(); });
+$('tb-effort').addEventListener('change', (e) => { setPick(prefs.launchHarness, { effort: e.target.value }); renderModelPicker(); });
 renderModelPicker();
 /** The CLI's model and the agents the backend can launch; again on every connect, since the app can open before the backend is up. */
 function loadConfig() {
-  api.get('/api/config').then(r => { cliModel = r.cliModel; if (r.harnesses?.length) harnesses = r.harnesses; renderModelPicker(); renderQuota(); }).catch(() => {});
+  api.get('/api/config').then(r => { cliModel = r.cliModel; if (r.harnesses?.length) setHarnesses(r.harnesses); renderQuota(); }).catch(() => {});
+}
+function setHarnesses(list) {
+  harnesses = list;
+  renderModelPicker();
+  if ($('new-session').open) renderLaunchHarness($('ns-harness').value, $('ns-perm').value, { keep: true });
 }
 
-/** Show the launch dialog's fields for one harness: its permission modes, and a model pick only where it takes one. */
-function renderLaunchHarness(name, perm) {
+/** Show the launch dialog's fields for one harness: its permission modes, and a model (and level) pick only where it takes one. */
+function renderLaunchHarness(name, perm, { keep = false } = {}) {
   const hn = harnessOf(name);
   $('ns-harness').value = hn.name;
   $('ns-harness-w').hidden = harnesses.length < 2;
   $('ns-agent').textContent = harnesses.length < 2 ? `· ${hn.label}` : '';
   $('ns-model-w').hidden = !hn.models;
+  wantChoices(hn);
+  // Redrawn for new choices: what the pilot already picked in the dialog stands.
+  const pick = keep && $('ns-model').dataset.harness === hn.name ? { model: $('ns-model').value, effort: $('ns-effort').value } : pickOf(hn.name);
+  modelOptions($('ns-model'), hn, pick);
+  $('ns-model').dataset.harness = hn.name;
+  $('ns-effort-w').hidden = !hn.models || !effortOptions($('ns-effort'), hn, pick);
   $('ns-perm').replaceChildren(...hn.modes.map(m => h('option', { value: m }, hn.modeLabels?.[m] || m)));
   $('ns-perm').value = hn.modes.includes(perm) ? perm : 'default';
 }
 $('ns-harness').addEventListener('change', (e) => renderLaunchHarness(e.target.value, $('ns-perm').value));
+// A different model has its own levels (or none).
+$('ns-model').addEventListener('change', () => {
+  const hn = harnessOf($('ns-harness').value);
+  $('ns-effort-w').hidden = !effortOptions($('ns-effort'), hn, { model: $('ns-model').value, effort: $('ns-effort').value });
+});
 
 function openLaunch({ workstream = null } = {}) {
   const dlg = $('new-session');
@@ -2447,8 +2574,6 @@ function openLaunch({ workstream = null } = {}) {
   $('ns-cwd').value = launchFolders().mine[0] || $('ns-cwd').value;
   drawLaunchDirs();
   $('ns-name').value = '';
-  modelOptions($('ns-model'));
-  $('ns-model').value = prefs.launchModel || '';
   $('ns-harness').replaceChildren(...harnesses.map(x => h('option', { value: x.name }, x.label)));
   renderLaunchHarness(prefs.launchHarness, prefs.launchPerm);
   $('ns-err').hidden = true;
@@ -2558,7 +2683,8 @@ $('ns-prompt').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.
 $('ns-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const hn = harnessOf($('ns-harness').value);
-  let body = { cwd: $('ns-cwd').value.trim(), prompt: $('ns-prompt').value, model: hn.models ? $('ns-model').value : '', permissionMode: $('ns-perm').value, name: $('ns-name').value.trim(), harness: hn.name };
+  let body = { cwd: $('ns-cwd').value.trim(), prompt: $('ns-prompt').value, model: hn.models ? $('ns-model').value : '',
+    effort: hn.models && !$('ns-effort-w').hidden ? $('ns-effort').value : '', permissionMode: $('ns-perm').value, name: $('ns-name').value.trim(), harness: hn.name };
   if (folderAt.cwd === body.cwd && folderAt.state === 'missing') body.createCwd = true;
   if (launchFiles.busy()) { toast('Still reading the attachments…'); return; }
   const files = launchFiles.payload();

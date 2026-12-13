@@ -14,7 +14,9 @@
 // what arrived and in what order. FAKE_ACP_STUBBORN=1 ignores the end of stdin.
 // FAKE_ACP_STORE=<file> keeps each finished turn, so a later process can
 // list the sessions (session/list) and replay one (session/load), as opencode
-// keeps them on disk.
+// keeps them on disk. FAKE_ACP_FLAVOR=antigravity offers models and thinking
+// levels the way `agy acp` 1.5 does: modes default|plan, a level per model
+// (none for one of them), and `models.availableModels` as model-level pairs.
 import fs from 'node:fs';
 
 const log = (m) => { if (process.env.FAKE_ACP_LOG) fs.appendFileSync(process.env.FAKE_ACP_LOG, m + '\n'); };
@@ -35,10 +37,24 @@ function ask(method, params) {
   return new Promise(r => waiting.set(id, r));
 }
 
-const configOptions = (mode = 'build') => [
+const AGY = process.env.FAKE_ACP_FLAVOR === 'antigravity';
+const opencodeOptions = (mode = 'build') => [
   { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'fake/model', options: [{ value: 'fake/model', name: 'Fake model' }] },
   { id: 'mode', name: 'Session Mode', category: 'mode', type: 'select', currentValue: mode, options: [{ value: 'build', name: 'Build' }, { value: 'plan', name: 'Plan' }] },
 ];
+const AGY_MODELS = { 'gem-fast': { name: 'Gem Fast', levels: ['low', 'high'], level: 'high' }, 'gem-orch': { name: 'Gem Orchestrator', levels: [] } };
+const LEVEL_NAME = { low: 'Low', high: 'High' };
+const agyOptions = ({ model = 'gem-fast', level, mode = 'default' } = {}) => {
+  const m = AGY_MODELS[model];
+  return [
+    { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: model, options: Object.entries(AGY_MODELS).map(([value, x]) => ({ value, name: x.name })) },
+    ...(m.levels.length ? [{ id: 'thought_level', name: 'Thinking Level', category: 'thought_level', type: 'select', currentValue: level || m.level, options: m.levels.map(value => ({ value, name: LEVEL_NAME[value] })) }] : []),
+    { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: mode, options: [{ value: 'default', name: 'Default' }, { value: 'plan', name: 'Plan' }] },
+  ];
+};
+const agyModels = () => ({ availableModels: Object.entries(AGY_MODELS).flatMap(([id, x]) => x.levels.length ? x.levels.map(l => ({ modelId: `${id}-${l}`, name: `${x.name} (${LEVEL_NAME[l]})` })) : [{ modelId: id, name: x.name }]), currentModelId: 'gem-fast-high' });
+const configOptions = (s = {}) => AGY ? agyOptions(s) : opencodeOptions(s.mode);
+const opened = (sessionId, s) => ({ ...(sessionId ? { sessionId } : {}), configOptions: configOptions(s), ...(AGY ? { models: agyModels() } : {}) });
 
 const methods = {
   initialize: (p) => ({
@@ -49,17 +65,23 @@ const methods = {
   'session/new': ({ cwd }) => {
     if (!cwd?.startsWith('/')) throw Object.assign(new Error('cwd must be absolute'), { code: -32602 });
     const sessionId = `ses_fake_${nextSession++}`;
-    sessions.set(sessionId, { cwd, active: false, cancel: null });
-    return { sessionId, configOptions: configOptions() };
+    sessions.set(sessionId, { cwd, active: false, cancel: null, config: {} });
+    return opened(sessionId, {});
   },
   'session/set_config_option': ({ sessionId, configId, value }) => {
-    if (configId !== 'mode') throw Object.assign(new Error(`unknown config option: ${configId}`), { code: -32602 });
-    return { configOptions: configOptions(value) };
+    const s = sessions.get(sessionId);
+    const c = s ? (s.config ||= {}) : {};
+    const known = AGY ? { model: 'model', thought_level: 'level', mode: 'mode' } : { mode: 'mode' };
+    if (!known[configId]) throw Object.assign(new Error(`unknown config option: ${configId}`), { code: -32602 });
+    log(`config ${configId}=${value}`);
+    c[known[configId]] = value;
+    if (configId === 'model') delete c.level;   // each model starts at its own level
+    return { configOptions: configOptions(c) };
   },
   'session/resume': ({ sessionId, cwd }) => {
     // The real agent keeps closed sessions on disk; this one takes any id back.
-    if (!sessions.has(sessionId)) sessions.set(sessionId, { cwd, active: false, cancel: null });
-    return { configOptions: configOptions() };
+    if (!sessions.has(sessionId)) sessions.set(sessionId, { cwd, active: false, cancel: null, config: {} });
+    return opened(null, sessions.get(sessionId).config);
   },
   'session/close': ({ sessionId }) => { sessions.delete(sessionId); return {}; },
   'session/list': () => {
@@ -74,8 +96,8 @@ const methods = {
       update(sessionId, { sessionUpdate: 'user_message_chunk', messageId: `u${i}`, content: { type: 'text', text: t.text } });
       if (t.reply) update(sessionId, { sessionUpdate: 'agent_message_chunk', messageId: `a${i}`, content: { type: 'text', text: t.reply } });
     });
-    sessions.set(sessionId, { cwd, active: false, cancel: null });
-    return { configOptions: configOptions() };
+    sessions.set(sessionId, { cwd, active: false, cancel: null, config: {} });
+    return opened(null, {});
   },
   'session/prompt': (p) => prompt(p),
 };
@@ -165,6 +187,11 @@ async function prompt({ sessionId, prompt: blocks }) {
     }
     if (STORE) fs.writeFileSync(STORE, JSON.stringify([...stored(), { sessionId, cwd: s.cwd, text, reply, at: new Date().toISOString() }]));
     update(sessionId, { sessionUpdate: 'usage_update', used: 8307, size: 65536, cost: { amount: 0, currency: 'USD' } });
+    // Antigravity reports the turn's tokens on usage_update, not in the prompt response.
+    if (AGY) {
+      update(sessionId, { sessionUpdate: 'usage_update', used: 14843, size: 1048576, _meta: { antigravity: { turnUsage: { inputTokens: 14841, outputTokens: 2, cachedReadTokens: 0, thoughtTokens: 5, totalTokens: 14848 } } } });
+      return { stopReason };
+    }
     return { stopReason, usage: { inputTokens: 1919, outputTokens: 18, totalTokens: 8307 }, _meta: {} };
   } finally {
     s.active = false; s.cancel = null;

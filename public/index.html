@@ -132,7 +132,7 @@
   <button id="home" class="tb-title" type="button" title="Overview (Esc)">Agent Deck</button>
   <button id="bell" type="button" class="bell" popovertarget="bell-pop" aria-label="Narration history (b)" title="Narration history (b)"><svg width="15" height="15"><use href="#i-bell"/></svg><span class="bell-n" hidden></span></button>
   <span class="spacer"></span>
-  <label class="tb-model" title="Model new sessions start with"><span class="sr">Model for new sessions</span><select id="tb-model"></select></label>
+  <span class="tb-model"><select id="tb-model" aria-label="Model for new sessions"></select><select id="tb-effort" aria-label="Thinking level for new sessions" hidden></select></span>
   <span class="ra-tb">
     <button id="ra-btn" type="button" class="ra-btn" popovertarget="ra-pop" aria-label="Read aloud settings" title="Read aloud"><svg width="15" height="15"><use href="#i-speaker"/></svg></button>
     <button id="ra-play" type="button" class="ra-ctl" aria-label="Pause (Space)" title="Pause (Space)"><svg width="13" height="13"><use href="#i-pause"/></svg></button>
@@ -349,6 +349,7 @@
       <div class="ns-c ns-run">
         <span id="ns-harness-w"><select id="ns-harness" class="field" aria-label="Agent" title="Agent"></select></span>
         <span id="ns-model-w"><select id="ns-model" class="field" aria-label="Model" title="Model"></select></span>
+        <span id="ns-effort-w" hidden><select id="ns-effort" class="field" aria-label="Thinking level" title="Thinking level"></select></span>
         <span><select id="ns-perm" class="field" aria-label="Permissions" title="Permissions"></select></span>
       </div>
       <label class="ns-l" for="ns-name">Name</label>
