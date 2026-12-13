@@ -61,7 +61,13 @@ test('acp-events: opencode retries become one api_error per turn, updated in pla
   assert.ok(b.retryInMs > 0 && b.retryInMs <= 5000);
   m.turnEnd({ stopReason: 'cancelled' });
   assert.notEqual(retry(1)[0].id, a.id, 'the next turn gets its own');
-  assert.equal(m.update({ sessionUpdate: 'session_info_update', title: 'x' }).events[0].kind, 'raw', 'other session info stays raw');
+  assert.deepEqual(m.update({ sessionUpdate: 'session_info_update', title: ' Fix the build ' }), { events: [], meta: { title: 'Fix the build' } }, 'an agent title is meta');
+  assert.deepEqual(m.update({ sessionUpdate: 'session_info_update', title: 'New session - 2026-12-12T23:00:00.000Z' }), { events: [], meta: undefined }, "opencode's placeholder says nothing");
+  assert.deepEqual(m.update({ sessionUpdate: 'session_info_update', title: ' New session - 2026-12-12T23:00:00.000Z' }), { events: [], meta: undefined }, 'even with a leading space');
+  const both = m.update({ sessionUpdate: 'session_info_update', title: 'T', updatedAt: '2026-12-12' });
+  assert.deepEqual(both.meta, { title: 'T' });
+  assert.equal(both.events[0]?.kind, 'raw', 'what else it carries still shows');
+  assert.equal(m.update({ sessionUpdate: 'session_info_update', updatedAt: 'x' }).events[0].kind, 'raw', 'other session info stays raw');
 });
 
 test('acp-events: chunks merge by messageId, tool calls finish in place, usage and config become meta', () => {
@@ -126,6 +132,42 @@ test('SessionState.push: appends, replaces by id, and keeps turns, text, files, 
   assert.equal(st.pushMeta({ model: 'household/qwen', context: { used: 1, size: 2 } }), true);
   assert.equal(st.pushMeta({ model: 'household/qwen' }), false, 'no change, no update');
   assert.equal(st.publicMeta().context.size, 2);
+});
+
+test('acp-events: an Antigravity shell call (CommandLine) is a command like opencode\'s', () => {
+  const m = new AcpEvents();
+  const ev = m.update({ sessionUpdate: 'tool_call', toolCallId: 'c1', name: 'run_command', kind: 'execute', title: 'wc -l notes.txt', status: 'completed',
+    rawInput: { CommandLine: 'wc -l notes.txt', WaitMsBeforeAsync: 5000 }, content: [{ type: 'content', content: { type: 'text', text: '2 notes.txt' } }] }).events[0];
+  assert.equal(ev.tool.command, 'wc -l notes.txt');
+  assert.equal(ev.tool.summary, 'wc -l notes.txt');
+});
+
+test('ACP session: the agent\'s title replaces one taken from the first prompt, never one given at launch', async (t) => {
+  const { agents, index } = deck(t);
+  const a = await agents.launch({ cwd, prompt: 'please name it' });
+  await until(agents, () => a.id, s => s.status === 'idle');
+  assert.equal(agents.agents.get(a.id).name, 'Named By Agent');
+  assert.equal(index.summary(a.id).title, 'Named By Agent');
+
+  const b = await agents.launch({ cwd, prompt: 'name it too', name: 'My own name' });
+  await until(agents, () => b.id, s => s.status === 'idle');
+  assert.equal(agents.agents.get(b.id).name, 'My own name');
+  assert.equal(index.summary(b.id).title, 'My own name');
+
+  assert.equal(index.loaded.get(b.id).state.meta.title, 'My own name', "the agent's title does not reach the session's meta either");
+
+  // While the pilot's title is in force, the agent's title becomes the session's own name under it.
+  const rec = agents.agents.get(a.id);
+  rec.ownName = rec.name; rec.name = 'Pilot title';
+  agents.send(a.id, 'name it again');
+  await until(agents, () => a.id, s => s.status === 'busy');
+  await until(agents, () => a.id, s => s.status === 'idle');
+  assert.equal(rec.name, 'Pilot title');
+  assert.equal(rec.ownName, 'Named By Agent');
+
+  const c = await agents.launch({ cwd, prompt: 'a placeholder please' });
+  await until(agents, () => c.id, s => s.status === 'idle');
+  assert.equal(index.summary(c.id).title, 'a placeholder please', "opencode's placeholder does not rename it");
 });
 
 test('ACP session: launch, streamed events in the index, a permission answered in the deck, interrupt', async (t) => {
@@ -292,6 +334,25 @@ test('ACP session: stop closes it, a send resumes it under the same id, shutdown
   await agents.shutdown();
   const log = methods();
   assert.deepEqual(log.slice(-2), ['session/close', 'eof'], 'sessions closed before the agent exits');
+});
+
+test('ACP session: a woken session named by its first prompt can still take the agent\'s title; the pilot\'s title is not made its own', async (t) => {
+  const { agents, index } = deck(t);
+  let id = null; const cur = () => id;
+  id = (await agents.launch({ cwd, prompt: 'hello' })).id;
+  await until(agents, cur, x => x.status === 'idle');
+  const rec = agents.agents.get(id);
+  rec.ownName = rec.name; rec.name = 'Pilot title';   // as lib/titles.mjs does on a rename
+  agents.stop(id);
+  await until(agents, cur, x => x.status === 'exited');
+
+  await agents.send(id, 'name it');
+  await until(agents, cur, x => x.alive && x.status === 'idle');
+  const woken = agents.agents.get(id);
+  assert.notEqual(woken, rec);
+  assert.equal(woken.autoName, true, 'still named by its first prompt');
+  assert.equal(woken.name, 'Named By Agent', 'launched under its own name, then the agent renamed it');
+  assert.equal(index.loaded.get(id).state.meta.title, 'Named By Agent');
 });
 
 test('ACP session: after a backend restart its sessions are listed again, and a send brings back their history', async (t) => {
