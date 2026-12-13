@@ -126,7 +126,9 @@ Use the full path to `agy` if the deck does not have `~/.local/bin` on its
 PATH. If `agy models` says the account is not eligible, follow the link it
 prints once in a browser. The Gemini CLI no longer serves personal Google
 accounts, only API keys and Google Cloud projects. `agy usage` shows the
-five-hour and weekly limits.
+five-hour and weekly limits; the deck reads it at start, after each
+Antigravity turn (at most once a minute) and on Check now, and shows it in
+the main menu and the usage card.
 
 ACP sessions have no transcript file: their events stream from the
 agent while the deck runs. Stopping one closes it in its agent, and sending
@@ -249,7 +251,11 @@ voices then appear under Voice. More in Microsoft's
   with (Default shows what your Claude settings use, e.g. `opus[1m]`).
   The New session dialog starts on it, where a different pick applies to
   that launch only. A session that is not running starts again on it when
-  you send it a prompt.
+  you send it a prompt. For an ACP agent the list is the models it reports
+  (asked once with an empty session, no model call, then kept in
+  `~/.agent-deck/models-<harness>.json`), with a thinking level picker for
+  models that have levels. A woken session on Default goes back to the
+  model it ran with.
 - **Plan usage.** A small ring in the top bar shows how full your tightest
   plan window is (green, amber from 75% or when the pace would run out
   before the reset, red when limited). Hover for each window (5-hour,
