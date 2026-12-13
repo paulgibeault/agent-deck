@@ -26,9 +26,9 @@ function until(agents, id, pred, ms = 5000) {
   });
 }
 
-function rig(t, { flavor = 'antigravity', cacheFile = null } = {}) {
+function rig(t, { flavor = 'antigravity', cacheFile = null, env: extra = {} } = {}) {
   const log = path.join(tmp('deck-models-log-'), 'methods.log');
-  const env = { ...process.env, FAKE_ACP_LOG: log, ...(flavor ? { FAKE_ACP_FLAVOR: flavor } : {}) };
+  const env = { ...process.env, FAKE_ACP_LOG: log, ...(flavor ? { FAKE_ACP_FLAVOR: flavor } : {}), ...extra };
   const acp = new AcpDriver({ bin: process.execPath, args: [FAKE], label: 'fake agy', env, cacheFile });
   const agents = new AgentManager({ drivers: { agy: acp }, defaultHarness: 'agy' });
   const metas = new Map();
@@ -132,6 +132,7 @@ test('ACP driver: probeChoices asks with an empty session and closes it, once', 
   const log = methods();
   assert.equal(log.filter(m => m === 'session/new').length, 1);
   assert.ok(log.includes('session/close'));
+  assert.ok(log.includes('session/delete'), 'deleted too, where the agent can: opencode lists empty sessions');
   assert.ok(!log.includes('session/prompt'), 'no prompt, so no model call');
   assert.equal(acp.conn, null, 'the connection opened to ask is closed again');
   await acp.closing;
@@ -205,4 +206,13 @@ test('acp-events: Antigravity\'s turnUsage is the turn\'s tokens when the prompt
   m.update({ sessionUpdate: 'usage_update', used: 10, size: 100, _meta: { antigravity: { turnUsage: { inputTokens: 9, outputTokens: 2, cachedReadTokens: 4, thoughtTokens: 3 } } } });
   assert.deepEqual(m.turnEnd({ stopReason: 'end_turn' }).usage, { input_tokens: 9, output_tokens: 5, cache_read_input_tokens: 4 });
   assert.equal(m.turnEnd({ stopReason: 'end_turn' }).usage, undefined, 'used once');
+});
+
+test('ACP driver: a level the agent refuses is skipped; the session still opens', async (t) => {
+  const { agents, metas, configs } = rig(t, { env: { FAKE_ACP_REFUSE: 'thought_level' } });
+  const a = await agents.launch({ cwd, prompt: 'hello', effort: 'low' });
+  const st = await until(agents, () => a.id, x => x.status === 'idle');
+  assert.equal(st.lastResult.subtype, 'success');
+  assert.deepEqual(configs(), ['config thought_level=low']);
+  assert.equal(metas.get(a.id).effort, 'high', 'on the level the agent kept');
 });

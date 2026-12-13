@@ -59,7 +59,7 @@ const opened = (sessionId, s) => ({ ...(sessionId ? { sessionId } : {}), configO
 const methods = {
   initialize: (p) => ({
     protocolVersion: 1,
-    agentCapabilities: { loadSession: true, promptCapabilities: { embeddedContext: true, image: true }, sessionCapabilities: { close: {}, list: {}, resume: {} } },
+    agentCapabilities: { loadSession: true, promptCapabilities: { embeddedContext: true, image: true }, sessionCapabilities: { close: {}, list: {}, resume: {}, delete: {} } },
     authMethods: [], agentInfo: { name: 'FakeACP', version: '0.0.1' }, _client: p.clientCapabilities,
   }),
   'session/new': ({ cwd }) => {
@@ -74,6 +74,8 @@ const methods = {
     const known = AGY ? { model: 'model', thought_level: 'level', mode: 'mode' } : { mode: 'mode' };
     if (!known[configId]) throw Object.assign(new Error(`unknown config option: ${configId}`), { code: -32602 });
     log(`config ${configId}=${value}`);
+    // FAKE_ACP_REFUSE=<configId>: that option's set fails, as an agent's might.
+    if (process.env.FAKE_ACP_REFUSE === configId) throw Object.assign(new Error(`cannot set ${configId}`), { code: -32603 });
     c[known[configId]] = value;
     if (configId === 'model') delete c.level;   // each model starts at its own level
     return { configOptions: configOptions(c) };
@@ -84,6 +86,7 @@ const methods = {
     return opened(null, sessions.get(sessionId).config);
   },
   'session/close': ({ sessionId }) => { sessions.delete(sessionId); return {}; },
+  'session/delete': ({ sessionId }) => { sessions.delete(sessionId); return {}; },
   'session/list': () => {
     const by = new Map();
     for (const t of stored()) by.set(t.sessionId, { sessionId: t.sessionId, cwd: t.cwd, title: by.get(t.sessionId)?.title || t.text, updatedAt: t.at });

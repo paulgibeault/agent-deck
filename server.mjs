@@ -235,11 +235,13 @@ setInterval(() => {
 // after each Antigravity turn (at most once a minute) and on demand. No timer.
 const AGY_HARNESSES = Object.entries(agents.drivers).filter(([, d]) => d.type === 'acp' && path.basename(String(d.bin)) === 'agy');
 const GOOGLE_MIN_MS = 60_000;
-let googleQuota = null, googleProbing = null;
+let googleQuota = null, googleProbing = null, googleTried = 0;
 function probeGoogle({ force = false } = {}) {
   if (!AGY_HARNESSES.length) return Promise.resolve();
   if (googleProbing) return googleProbing;
-  if (!force && googleQuota && Date.now() - googleQuota.at < GOOGLE_MIN_MS) return Promise.resolve();
+  // Once a minute at most, whether the last read worked or not.
+  if (!force && Date.now() - googleTried < GOOGLE_MIN_MS) return Promise.resolve();
+  googleTried = Date.now();
   googleProbing = readAgyUsage(AGY_HARNESSES[0][1].bin)
     .then((text) => {
       const r = parseAgyUsage(text);

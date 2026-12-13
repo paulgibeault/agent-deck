@@ -861,8 +861,8 @@ function renderQuota() {
   const tone = quotaTone(lim);
   const gTone = googleTone();
   const filling = (t) => ['warn', 'crit'].includes(t);
-  if (!filling(tone) && filling(gTone)) {
-    // Only Google's are filling: the ring is theirs.
+  if (filling(gTone) && (!filling(tone) || (gTone === 'crit' && tone !== 'crit'))) {
+    // Google's are filling and Claude's are not, or less so: the ring is theirs.
     const top = googleWindows().reduce((a, w) => (w.utilization > a.utilization ? w : a));
     btn.hidden = false;
     btn.className = `quota ${gTone}`;
@@ -918,22 +918,27 @@ function usageCardBody() {
   const tone = quotaTone(lim);
   const rows = [];
   const statusTxt = !lim ? 'unknown' : lim.status === 'rejected' ? 'Limited' : lim.status === 'allowed_warning' ? 'Near the limit' : tone === 'warn' ? 'Filling up' : 'Room to work';
-  rows.push(h('div', { class: 'hc-h' }, h('b', {}, 'Plan usage'), h('span', { class: `uq-st ${tone}` }, statusTxt)));
-  if (lim?.account) rows.push(h('div', { class: 'uq-acct' }, lim.account.replace(/^You are currently using /, 'Using ').replace(/ to power your Claude Code usage$/, '')));
-  if (u.error) rows.push(h('div', { class: 'uq-err' }, u.error.message));
-  if (!lim) {
-    rows.push(h('p', { class: 'hc-sum muted' }, u.error ? 'No quota reading yet.' : 'Reading claude /usage…'));
+  // Claude's plan only where the deck runs Claude Code or has read a plan (as in the main menu).
+  if (!lim && !harnesses.some(x => x.type === 'claude')) {
+    rows.push(h('div', { class: 'hc-h' }, h('b', {}, 'Plan usage')));
   } else {
-    for (const w of lim.windows) rows.push(windowRow(w));
-    const extra = lim.isUsingOverage ? 'in use now' : lim.overageStatus === 'rejected' ? `off${lim.overageDisabledReason ? ` (${lim.overageDisabledReason.replace(/_/g, ' ')})` : ''}` : lim.overageStatus || null;
-    if (extra) rows.push(h('div', { class: 'hc-f' }, h('span', {}, `Extra usage: ${extra}`)));
-    for (const n of lim.notes || []) rows.push(h('div', { class: 'hc-f' }, h('span', {}, n)));
-  }
-  // What claude /usage says is driving it (this machine only).
-  const c = lim?.contributors;
-  if (c?.sections?.length) {
-    rows.push(h('div', { class: 'uq-sec', title: c.note || '' }, h('b', {}, 'What’s driving usage'), h('span', {}, 'this machine')));
-    for (const sec of c.sections) rows.push(h('div', { class: 'uq-why' }, h('b', {}, sec.title), h('ul', {}, ...sec.items.map(x => h('li', {}, x)))));
+    rows.push(h('div', { class: 'hc-h' }, h('b', {}, 'Plan usage'), h('span', { class: `uq-st ${tone}` }, statusTxt)));
+    if (lim?.account) rows.push(h('div', { class: 'uq-acct' }, lim.account.replace(/^You are currently using /, 'Using ').replace(/ to power your Claude Code usage$/, '')));
+    if (u.error) rows.push(h('div', { class: 'uq-err' }, u.error.message));
+    if (!lim) {
+      rows.push(h('p', { class: 'hc-sum muted' }, u.error ? 'No quota reading yet.' : 'Reading claude /usage…'));
+    } else {
+      for (const w of lim.windows) rows.push(windowRow(w));
+      const extra = lim.isUsingOverage ? 'in use now' : lim.overageStatus === 'rejected' ? `off${lim.overageDisabledReason ? ` (${lim.overageDisabledReason.replace(/_/g, ' ')})` : ''}` : lim.overageStatus || null;
+      if (extra) rows.push(h('div', { class: 'hc-f' }, h('span', {}, `Extra usage: ${extra}`)));
+      for (const n of lim.notes || []) rows.push(h('div', { class: 'hc-f' }, h('span', {}, n)));
+    }
+    // What claude /usage says is driving it (this machine only).
+    const c = lim?.contributors;
+    if (c?.sections?.length) {
+      rows.push(h('div', { class: 'uq-sec', title: c.note || '' }, h('b', {}, 'What’s driving usage'), h('span', {}, 'this machine')));
+      for (const sec of c.sections) rows.push(h('div', { class: 'uq-why' }, h('b', {}, sec.title), h('ul', {}, ...sec.items.map(x => h('li', {}, x)))));
+    }
   }
   rows.push(...googleRows());
   // What the deck itself spends on briefs, Ask and quota checks.
@@ -2506,9 +2511,10 @@ const asked = new Set();
 function wantChoices(hn) {
   if (claudeHarness(hn) || hn.type !== 'acp' || hn.choices || asked.has(hn.name)) return;
   asked.add(hn.name);
+  // A failed ask (agy not signed in yet, say) may be tried again on a later render.
   api.post(`/api/harnesses/${encodeURIComponent(hn.name)}/choices`, {})
-    .then((r) => { if (r.choices) { hn.choices = r.choices; hn.models = true; renderModelPicker(); if ($('new-session').open) renderLaunchHarness($('ns-harness').value, $('ns-perm').value); } })
-    .catch(() => {});
+    .then((r) => { if (r.choices) { hn.choices = r.choices; hn.models = true; renderModelPicker(); if ($('new-session').open) renderLaunchHarness($('ns-harness').value, $('ns-perm').value, { keep: true }); } })
+    .catch(() => { asked.delete(hn.name); });
 }
 function renderModelPicker() {
   const hn = harnessOf(prefs.launchHarness);
